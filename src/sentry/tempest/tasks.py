@@ -5,7 +5,6 @@ import sentry_sdk
 from django.conf import settings
 from requests import Response
 
-from sentry import options
 from sentry.models.projectkey import ProjectKey, UseCase
 from sentry.silo.base import SiloMode
 from sentry.tasks.base import instrumented_task
@@ -127,6 +126,8 @@ def fetch_latest_item_id(credentials_id: int, **kwargs) -> None:
     silo_mode=SiloMode.REGION,
 )
 def poll_tempest_crashes(credentials_id: int, **kwargs) -> None:
+    from sentry import options
+
     credentials = TempestCredentials.objects.select_related("project").get(id=credentials_id)
     project_id = credentials.project.id
     org_id = credentials.project.organization_id
@@ -141,14 +142,9 @@ def poll_tempest_crashes(credentials_id: int, **kwargs) -> None:
                 use_case=UseCase.TEMPEST, project=credentials.project
             )
             dsn = project_key.get_dsn()
-            if created:
-                schedule_invalidate_project_config(
-                    project_id=project_id, trigger="tempest:poll_tempest_crashes"
-                )
 
-            # Check if we should attach screenshots  and or dumps (opt-in features)
+            # Check if we should attach screenshots (opt-in feature)
             attach_screenshot = credentials.project.get_option("sentry:tempest_fetch_screenshots")
-            attach_dump = credentials.project.get_option("sentry:tempest_fetch_dumps")
 
             response = fetch_items_from_tempest(
                 org_id=org_id,
@@ -159,7 +155,7 @@ def poll_tempest_crashes(credentials_id: int, **kwargs) -> None:
                 offset=int(credentials.latest_fetched_item_id),
                 limit=options.get("tempest.poll-limit"),
                 attach_screenshot=attach_screenshot,
-                attach_dump=attach_dump,
+                attach_dump=True,  # Always fetch for symbolication
             )
         else:
             raise ValueError(
