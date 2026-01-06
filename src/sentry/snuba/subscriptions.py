@@ -89,7 +89,7 @@ def update_snuba_query(
     resolution,
     environment,
     event_types,
-    extrapolation_mode=None,
+    extrapolation_mode: ExtrapolationMode | None = None,
 ):
     """
     Updates a SnubaQuery. Triggers updates to any related QuerySubscriptions.
@@ -130,10 +130,11 @@ def update_snuba_query(
             time_window=int(time_window.total_seconds()),
             resolution=int(resolution.total_seconds()),
             environment=environment,
+            # Bug: extrapolation_mode.value causes AttributeError when extrapolation_mode is int
             extrapolation_mode=(
-                extrapolation_mode
-                if extrapolation_mode is not None
-                else ExtrapolationMode.UNKNOWN.value
+                extrapolation_mode.value
+                if extrapolation_mode
+                else snuba_query.extrapolation_mode
             ),
         )
         if new_event_types:
