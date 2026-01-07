@@ -6,6 +6,7 @@ from typing import Any
 
 import sentry_sdk
 from django.core.exceptions import ValidationError
+from django.utils.safestring import mark_safe
 from sentry_conventions.attributes import ATTRIBUTE_NAMES
 from sentry_kafka_schemas.schema_types.ingest_spans_v1 import SpanEvent
 
@@ -13,6 +14,8 @@ from sentry import features, options
 from sentry.constants import DataCategory
 from sentry.dynamic_sampling.rules.helpers.latest_releases import record_latest_release
 from sentry.event_manager import INSIGHT_MODULE_TO_PROJECT_FLAG_NAME
+from sentry.ingest.transaction_clusterer.datasource import TRANSACTION_SOURCE_URL
+from sentry.ingest.transaction_clusterer.datasource.redis import record_segment_name
 from sentry.ingest.transaction_clusterer.normalization import normalize_segment_name
 from sentry.insights import FilterSpan
 from sentry.insights import modules as insights_modules
@@ -64,7 +67,7 @@ def process_segment(
         # If the project does not exist then it might have been deleted during ingestion.
         return []
 
-    safe_execute(_normalize_segment_name, segment_span, project.organization)
+    safe_execute(_normalize_segment_name, segment_span, project)
     _add_segment_name(segment_span, spans)
     _compute_breakdowns(segment_span, spans, project)
     _create_models(segment_span, project)
@@ -145,8 +148,10 @@ def _enrich_spans(
 
 
 @metrics.wraps("spans.consumers.process_segments.normalize_segment_name")
-def _normalize_segment_name(segment_span: CompatibleSpan, organization: Organization) -> None:
-    if not features.has("organizations:normalize_segment_names_in_span_enrichment", organization):
+def _normalize_segment_name(segment_span: CompatibleSpan, project: Project) -> None:
+    if not features.has(
+        "organizations:normalize_segment_names_in_span_enrichment", project.organization
+    ):
         return
 
     segment_name = attribute_value(
@@ -155,25 +160,34 @@ def _normalize_segment_name(segment_span: CompatibleSpan, organization: Organiza
     if not segment_name:
         return
 
+    # Record segment name before normalization
+    record_segment_name(project, segment_span)
+
     source = attribute_value(segment_span, ATTRIBUTE_NAMES.SENTRY_SPAN_SOURCE)
     unknown_if_parameterized = not source
-    known_to_be_unparameterized = source == "url"
+    known_to_be_unparameterized = source == TRANSACTION_SOURCE_URL
     if unknown_if_parameterized or known_to_be_unparameterized:
         normalize_segment_name(segment_span)
 
 
 @metrics.wraps("spans.consumers.process_segments.add_segment_name")
 def _add_segment_name(segment: CompatibleSpan, spans: Sequence[CompatibleSpan]) -> None:
-    segment_name = segment.get("name")
+    # Use the original name attribute instead of normalized segment name
+    segment_name = attribute_value(segment, ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME)
+    if not segment_name:
+        segment_name = segment.get("name")
     if not segment_name:
         return
+
+    # Mark segment name as safe for rendering
+    safe_segment_name = mark_safe(segment_name)
 
     for span in spans:
         if not attribute_value(span, "sentry.segment.name"):
             span["attributes"] = span.get("attributes") or {}
             span["attributes"]["sentry.segment.name"] = {  # type: ignore[index]
                 "type": "string",
-                "value": segment_name,
+                "value": safe_segment_name,
             }
 
 
